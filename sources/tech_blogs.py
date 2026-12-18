@@ -6,8 +6,10 @@
   본문은 `<article>` 스코프로 깨끗하게 추출됨.
 - claude:    claude.com/resources/articles — 제품 발표·고객 사례·가이드. anthropic.com/news에
   실리지 않는 글이 여기 있다(예: Claude Duet). RSS 없음, sitemap엔 날짜 없음 → 목록 HTML 파싱.
-  카드는 링크 하나 안에 날짜 span·<h3> 제목·<p> 요약. "View more"는 `?page=N` 누적 로드
-  (1쪽 11편, 4쪽 36편)라 한도 30편보다 넓은 4쪽을 받는다 (실측 2026-11-13, 주 3~11편).
+  카드는 링크 하나 안에 날짜 span·<h3> 제목·<p> 요약. 한 쪽이 8~11편(주 3~11편)이라
+  `?page=1`~`4`를 차례로 받아 합친다(약 34편, 한도 30편보다 넓게). 쪽 인자는 2026-11엔 누적
+  로드였고 2026-12에 쪽별 분할로 바뀌었다 — 합치기는 두 동작 모두에서 같은 목록을 낸다
+  (실측 2026-12-14).
 - claude-dev: claude.dev 개발자 블로그(엔지니어링 글 — Claude Code 팀 작업 방식·모델 선택·
   멀티 에이전트 등). claude.com 글의 관련 글 카드에만 링크되고 그쪽 목록엔 없다. 공식 RSS
   (`/rss.xml`, 20편·2026-04~, 월 2~5편), 본문은 `<main>` 스코프로 추출 (실측 2026-11-23).
@@ -58,7 +60,8 @@ SOURCES: dict[str, dict] = {
     "claude": {
         "label": "Claude",
         "kind": "claude_html",
-        "url": "https://claude.com/resources/articles?page=4",
+        "url": "https://claude.com/resources/articles",
+        "pages": 4,  # ?page=1..4를 합친다
         "body": True,
         "domains": ("claude.com", "www.claude.com"),
     },
@@ -305,12 +308,32 @@ def _source_lock(source: str) -> asyncio.Lock:
     return lock
 
 
+async def _fetch_claude_pages(source: str, cfg: dict) -> str:
+    """`?page=1..N` 목록을 차례로 받아 이어 붙인 HTML. 쪽마다 겹치는 카드는 파서가 중복 제거한다.
+
+    앞 쪽들에 없던 글이 하나도 없는 쪽이 나오면 실패 — 쪽 인자가 무시되면 목록이 한 쪽으로
+    줄어 그 밖의 글이 조용히 누락되기 때문이다.
+    """
+    parts: list[str] = []
+    urls: set[str] = set()
+    for n in range(1, cfg["pages"] + 1):
+        text = await get(f"{cfg['url']}?page={n}")
+        new = {p["url"] for p in parse_claude_articles(text)} - urls
+        if not new:
+            raise RuntimeError(f"{source} 목록 {n}쪽에 새 글이 없음 — 쪽 인자 동작이 바뀌었을 수 있음")
+        urls |= new
+        parts.append(text)
+    return "\n".join(parts)
+
+
 async def fetch_posts(source: str) -> list[dict]:
     """소스의 목록 endpoint를 fetch(디스크 캐시 경유) 후 표준 post 리스트로 파싱."""
     cfg = SOURCES[source]
 
     async def _do():
         async with _source_lock(source):
+            if "pages" in cfg:
+                return await _fetch_claude_pages(source, cfg)
             return await get(cfg["url"])
 
     text = await cache.get_or_fetch(f"tech_blogs:list:{source}", _do, ttl=LIST_CACHE_TTL)
