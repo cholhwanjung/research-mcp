@@ -234,8 +234,10 @@ def parse_claude_articles(html_text: str) -> list[dict]:
     return posts
 
 
-def extract_body(html_text: str, max_chars: int = 12000) -> str:
+def extract_body(html_text: str, max_chars: int | None = None) -> str:
     """글 페이지 HTML → 본문 문단 텍스트 (요약 입력용).
+
+    기본은 본문 전체 — 창 단위로 잘라 읽기는 도구 계층이 맡는다 (ADR-081).
 
     script/style 제거 → <article>, <main> 순으로 스코프를 시도해 **80자 이상 문단이
     하나라도 나오는 첫 스코프**를 채택. 둘 다 없으면 문서 전체. 본문을 못 찾으면 빈 문자열.
@@ -262,10 +264,11 @@ def extract_body(html_text: str, max_chars: int = 12000) -> str:
                 continue
             paras.append(text)
             total += len(text)
-            if total >= max_chars:
+            if max_chars is not None and total >= max_chars:
                 break
         if paras:
-            return "\n\n".join(paras)[:max_chars]
+            body = "\n\n".join(paras)
+            return body if max_chars is None else body[:max_chars]
     return ""
 
 

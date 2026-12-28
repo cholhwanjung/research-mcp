@@ -16,6 +16,9 @@ import asyncio
 from sources import tech_blogs
 from wiki.blog_state import mark_seen as _mark_seen, seen_urls as _seen_urls
 
+# read_blog_post가 한 번에 돌려주는 본문 분량(문자). 나머지는 offset으로 이어 읽는다 (ADR-081).
+_BODY_WINDOW = 12000
+
 
 async def _collect(slug: str) -> tuple[list[dict], Exception | None]:
     """소스 하나의 목록 수집. 실패는 예외 객체로 돌려줘 다른 소스의 수집을 막지 않는다."""
@@ -69,11 +72,29 @@ async def get_tech_blog_posts(limit_per_source: int = 30) -> str:
     return "\n".join(lines)
 
 
-async def read_blog_post(url: str) -> str:
+def _window_end(body: str, offset: int) -> tuple[int, int | None]:
+    """offset에서 시작하는 창의 끝 위치와 다음 offset(남은 본문이 없으면 None).
+
+    창은 `_BODY_WINDOW`자 안의 마지막 문단 경계에서 끊는다. 한 문단이 창보다 길면 문단 중간에서 끊는다.
+    """
+    end = offset + _BODY_WINDOW
+    if end >= len(body):
+        return len(body), None
+    cut = body.rfind("\n\n", offset, end)
+    if cut > offset:
+        return cut, cut + 2
+    return end, end
+
+
+async def read_blog_post(url: str, offset: int = 0) -> str:
     """등록된 테크 블로그 글의 본문 텍스트를 반환합니다 (몇 문단 요약의 입력).
+
+    긴 글은 한 번에 약 12,000자씩 문단 경계에서 끊어 돌려주고, 남은 분량이 있으면
+    출력 끝에 이어 읽을 offset을 안내합니다.
 
     Args:
         url: get_tech_blog_posts 결과의 포스트 URL.
+        offset: 본문에서 읽기 시작할 문자 위치. 직전 출력이 안내한 값을 그대로 넘깁니다.
     """
     source = tech_blogs.source_for_url(url)
     if source is None:
@@ -91,12 +112,24 @@ async def read_blog_post(url: str) -> str:
     body = tech_blogs.extract_body(html_text)
     if not body:
         return f"❌ 본문 추출 실패 (페이지 레이아웃 변경 가능성): {url}"
+    total = len(body)
+    if not 0 <= offset < total:
+        return f"❌ offset={offset}이 본문 범위(0~{total - 1}) 밖입니다: {url}"
+    end, next_offset = _window_end(body, offset)
     og = tech_blogs.extract_og(html_text)
     title = og.get("title") or url
     head = f"📰 {title}\n🔗 {url}\n"
-    if og.get("description"):
+    if offset == 0 and og.get("description"):
         head += f"한 줄 소개: {og['description']}\n"
-    return head + "\n" + body
+    if offset or next_offset is not None:
+        head += f"본문 범위: {offset}~{end} / 전체 {total}자\n"
+    out = head + "\n" + body[offset:end]
+    if next_offset is not None:
+        out += (
+            f"\n\n⏭ 본문이 더 있습니다 (남은 {total - next_offset}자) — "
+            f'read_blog_post(url, offset={next_offset})로 이어 읽으세요.'
+        )
+    return out
 
 
 def mark_blog_posts_seen(urls: list[str]) -> str:
